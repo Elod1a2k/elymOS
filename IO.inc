@@ -1,52 +1,55 @@
+; IO.inc - BIOS Screen & Keyboard Routines (NASM)
+
+; Clears 80x25 screen and resets cursor to (0, 0)
 clear_screen:
     push ax
     push bx
     push cx
     push dx
-    mov ax, 0600h           ; scroll window up, AL=0 = clear all
-    mov bh, 07h             ; color: light gray on black
-    mov cx, 0000h           ; top-left corner
-    mov dx, 184Fh           ; bottom-right corner
-    int 10h
-    mov ah, 02h             ; move cursor
+    mov ax, 0x0600              ; BIOS scroll up (AL=0 clears entire window)
+    mov bh, 0x07                ; Light gray text on black background
+    mov cx, 0x0000              ; Top-left (row 0, col 0)
+    mov dx, 0x184F              ; Bottom-right (row 24, col 79)
+    int 0x10
+    mov ah, 0x02                ; Move cursor back to (0, 0)
     mov bh, 0
-    mov dx, 0000h           ; row 0, column 0
-    int 10h
+    mov dx, 0x0000
+    int 0x10
     pop dx
     pop cx
     pop bx
     pop ax
     ret
 
-; print_char: prints the character in AL
+; Prints character in AL
 print_char:
     push ax
     push bx
-    mov ah, 0Eh             ; BIOS: print character
+    mov ah, 0x0E
     mov bh, 0
-    mov bl, 07h
-    int 10h
+    mov bl, 0x07
+    int 0x10
     pop bx
     pop ax
     ret
 
-; print_nl: moves to the next line
+; Prints carriage return + line feed
 print_nl:
     push ax
-    mov al, 0Dh             ; carriage return (start of line)
+    mov al, 0x0D
     call print_char
-    mov al, 0Ah             ; line feed (down one line)
+    mov al, 0x0A
     call print_char
     pop ax
     ret
 
-; print_str: prints the zero-ended text at SI
+; Prints NUL-terminated string at SI
 print_str:
     push ax
     push si
 ps_loop:
-    mov al, [si]            ; next character
-    cmp al, 0               ; end of text?
+    mov al, [si]
+    cmp al, 0
     je ps_done
     call print_char
     inc si
@@ -56,26 +59,24 @@ ps_done:
     pop ax
     ret
 
-; print_num: prints the number in AX (0-65535)
-; Divide by 10 to get the digits from last to first, push them,
-; then pop them to print in the right order. Example: 123 -> 3,2,1 -> "123"
+; Prints unsigned 16-bit integer in AX
 print_num:
     push ax
     push bx
     push cx
     push dx
     mov bx, 10
-    xor cx, cx              ; CX = digit count
+    xor cx, cx
 pn_div:
-    xor dx, dx              ; DX must be 0 before dividing
-    div bx                  ; AX = AX / 10, DX = last digit
-    push dx                 ; save the digit
+    xor dx, dx                  ; Clear DX before 16-bit div (divides DX:AX by BX)
+    div bx                      ; AX = quotient, DX = remainder (next digit)
+    push dx                     ; Push digits (reverse order) so pop prints them forward
     inc cx
     cmp ax, 0
-    jne pn_div              ; repeat until nothing is left
+    jne pn_div
 pn_out:
-    pop dx                  ; digits come out in the right order
-    add dl, '0'             ; number -> character
+    pop dx
+    add dl, '0'
     mov al, dl
     call print_char
     loop pn_out
@@ -85,17 +86,17 @@ pn_out:
     pop ax
     ret
 
-; read_key: waits for a key, returns it in AL (not shown on screen)
+; Waits for a key and returns ASCII code in AL
 read_key:
     mov ah, 0
-    int 16h
+    int 0x16
     ret
 
-; wait_key: prints "Press any key..." and waits
+; Prints "Press any key..." and waits
 wait_key:
     push ax
     push si
-    lea si, s_press
+    mov si, s_press
     call print_str
     call read_key
     call print_nl
@@ -103,126 +104,121 @@ wait_key:
     pop ax
     ret
 
-; read_num: user types a number (max 4 digits) and presses Enter
-; Returns the number in AX. Backspace works, other keys are ignored.
-; Each digit does: value = value * 10 + digit  (1 -> 12 -> 123)
+; Reads up to 4 digits (with Backspace) and returns value in AX
 read_num:
     push bx
     push cx
     push dx
     push di
-    xor bx, bx              ; BX = value so far
-    xor di, di              ; DI = digits typed
+    xor bx, bx
+    xor di, di
 rn_loop:
     mov ah, 0
-    int 16h                 ; key goes to AL
-    cmp al, 0Dh             ; Enter?
+    int 0x16
+    cmp al, 0x0D                ; Enter
     je rn_done
-    cmp al, 08h             ; Backspace?
+    cmp al, 0x08                ; Backspace
     je rn_back
     cmp al, '0'
-    jb rn_loop              ; not a digit, ignore
+    jb rn_loop
     cmp al, '9'
     ja rn_loop
     cmp di, 4
-    jae rn_loop             ; already 4 digits, ignore
-    call print_char         ; show the digit
+    jae rn_loop
+    call print_char
     mov cl, al
-    sub cl, '0'             ; character -> number
-    xor ch, ch              ; CX = digit
+    sub cl, '0'
+    xor ch, ch
     mov ax, bx
     mov dx, 10
-    mul dx                  ; value * 10
-    add ax, cx              ; + digit
+    mul dx                      ; value = value * 10 + digit
+    add ax, cx
     mov bx, ax
     inc di
     jmp rn_loop
 rn_back:
     cmp di, 0
-    je rn_loop              ; nothing to erase
+    je rn_loop
     dec di
     mov ax, bx
     xor dx, dx
     mov cx, 10
-    div cx                  ; value / 10 drops the last digit
+    div cx                      ; Drop last digit (value / 10)
     mov bx, ax
-    mov al, 08h
-    call print_char         ; cursor back
+    mov al, 0x08                ; Erase on screen: back, space, back
+    call print_char
     mov al, ' '
-    call print_char         ; erase the digit
-    mov al, 08h
-    call print_char         ; cursor back again
+    call print_char
+    mov al, 0x08
+    call print_char
     jmp rn_loop
 rn_done:
     call print_nl
-    mov ax, bx              ; return value in AX
+    mov ax, bx
     pop di
     pop dx
     pop cx
     pop bx
     ret
 
-; read_str: user types text and presses Enter
-; In: DI = buffer address, CX = max characters
-; The text is stored with a zero at the end. Backspace works.
+; Reads up to CX characters into [DI] (with Backspace) and NUL-terminates
 read_str:
     push ax
     push bx
     push di
-    xor bx, bx              ; BX = characters typed
+    xor bx, bx
 rs_loop:
     mov ah, 0
-    int 16h
-    cmp al, 0Dh             ; Enter?
+    int 0x16
+    cmp al, 0x0D
     je rs_done
-    cmp al, 08h             ; Backspace?
+    cmp al, 0x08
     je rs_back
-    cmp al, 20h
-    jb rs_loop              ; control key, ignore
+    cmp al, 0x20                ; Ignore non-printable control characters
+    jb rs_loop
     cmp bx, cx
-    jae rs_loop             ; buffer full, ignore
-    mov [bx+di], al         ; store the character
+    jae rs_loop
+    mov [bx+di], al
     inc bx
     call print_char
     jmp rs_loop
 rs_back:
     cmp bx, 0
-    je rs_loop              ; nothing to erase
+    je rs_loop
     dec bx
-    mov al, 08h
+    mov al, 0x08
     call print_char
     mov al, ' '
-    call print_char         ; erase on screen
-    mov al, 08h
+    call print_char
+    mov al, 0x08
     call print_char
     jmp rs_loop
 rs_done:
-    mov byte ptr [bx+di], 0 ; end of text
+    mov byte [bx+di], 0         ; NUL-terminate string
     call print_nl
     pop di
     pop bx
     pop ax
     ret
 
-; print_pad6: prints AX, then spaces so it takes 6 characters
-; (keeps table columns lined up)
+; Prints AX padded with trailing spaces to 6 columns
 print_pad6:
     push ax
     push cx
     call print_num
-    mov cx, 5               ; 1 digit  -> 5 spaces
+    mov cx, 5
     cmp ax, 10
     jb pp_pad
-    dec cx                  ; 2 digits -> 4 spaces
+    dec cx
     cmp ax, 100
     jb pp_pad
-    dec cx                  ; 3 digits -> 3 spaces
+    dec cx
     cmp ax, 1000
     jb pp_pad
-    dec cx                  ; 4 digits -> 2 spaces
+    dec cx
     cmp ax, 10000
     jb pp_pad
-    dec cx                  ; 5 digits -> 1 space
+    dec cx
 pp_pad:
     mov al, ' '
 pp_sp:
