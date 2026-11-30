@@ -5,14 +5,15 @@ $ErrorActionPreference = "Stop"
 nasm -f bin boot.asm -o boot.bin
 nasm -f obj kernel.asm -o kernel.obj
 
-# Compile C module (16-bit small model, cdecl, no DOS runtime)
+# Compile C modules (16-bit small model, cdecl, no DOS runtime)
 wcc -bt=dos -ms -0 -ecc -s -zl -zq file_CLD.c -fo=file_CLD.obj
+wcc -bt=dos -ms -0 -ecc -s -zl -zq mem_BF.c -fo=mem_BF.obj
 
 # Link into flat binary (kernel.obj first so 'start' sits at 0x0800:0x0000)
 wlink format raw bin name kernel.bin `
     option quiet, nodefaultlibs `
     order clname CODE clname DATA `
-    file kernel.obj, file_CLD.obj
+    file kernel.obj, file_CLD.obj, mem_BF.obj
 
 # Pack boot.bin (sector 1) + kernel.bin (sector 2+) into a 1.44 MB raw image
 $img  = New-Object byte[] (1440 * 1024)
