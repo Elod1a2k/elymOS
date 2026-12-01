@@ -1,53 +1,101 @@
-; boot.asm - Stage 1 Bootloader (loads kernel.bin to 0x0800:0x0000)
+; boot.asm - Stage 1 Bootloader (BPB-safe, LBA + multi-track CHS fallback)
 
 [BITS 16]
-[ORG 0x7C00]                    ; BIOS always loads the boot sector at 0x7C00
+[ORG 0x7C00]
 
-    mov ax, 0x07C0              ; Place temporary stack right below 0x7C00+0x03FE
-    mov ss, ax
-    mov sp, 0x03FE
+    jmp short boot_start
+    nop
 
+; Dummy FAT12 BPB so real USB BIOSes do not overwrite code at 0x7C03..0x7C3D
+    db 'ELYMOS  '               ; OEM Name (8 bytes)
+    dw 512                      ; Bytes per sector
+    db 1                        ; Sectors per cluster
+    dw 1                        ; Reserved sectors
+    db 2                        ; Number of FATs
+    dw 224                      ; Root directory entries
+    dw 2880                     ; Total sectors (1.44 MB)
+    db 0xF0                     ; Media descriptor
+    dw 9                        ; Sectors per FAT
+    dw 18                       ; Sectors per track
+    dw 2                        ; Number of heads
+    dd 0                        ; Hidden sectors
+    dd 0                        ; Large total sectors
+    db 0                        ; Drive number
+    db 0                        ; Reserved
+    db 0x29                     ; Extended boot signature
+    dd 0x12345678               ; Volume serial number
+    db 'ELYMOS     '            ; Volume label (11 bytes)
+    db 'FAT12   '               ; File system type (8 bytes)
+
+boot_start:
+    cli
     xor ax, ax
-    mov ds, ax                  ; DS=0 so label addresses match [ORG 0x7C00]
-    mov [boot_drv], dl          ; BIOS passes the boot drive ID in DL (0x00=FDD, 0x80=HDD/USB)
+    mov ds, ax
+    mov es, ax
+    mov ss, ax
+    mov sp, 0x7C00              ; Stack grows down below 0x7C00
+    sti
+    mov [boot_drv], dl          ; Save BIOS boot drive ID
 
-    mov ax, 0x0003              ; AH=0x00, AL=0x03 -> 80x25 text mode (also clears screen)
+    mov ax, 0x0003              ; Clear screen (80x25 text mode)
     int 0x10
 
     mov si, s_load
     call print_string
 
-    ; BIOS int 0x13 (AH=2): read 17 sectors from CHS (0,0,2) into ES:BX (0x0800:0x0000)
+    ; 1. Try BIOS LBA Extended Read (AH=0x42) first (best for USB drives)
+    mov ah, 0x42
+    mov dl, [boot_drv]
+    mov si, dap
+    int 0x13
+    jnc boot_kernel             ; Success -> jump to kernel
+
+    ; 2. Fallback: reset drive and use CHS read across Head 0 and Head 1
+    xor ah, ah
+    mov dl, [boot_drv]
+    int 0x13
+
+    ; Read first 17 sectors from Track 0, Head 0, Sector 2 -> 0x0800:0x0000
     mov ah, 0x02
     mov al, 17
     mov ch, 0
-    mov cl, 2                   ; Sector 1 is this bootloader; kernel starts at sector 2
+    mov cl, 2
     mov dh, 0
     mov dl, [boot_drv]
     mov bx, 0x0800
     mov es, bx
-    xor bx, bx
+    xor bx, bx                  ; Offset 0x0000
     int 0x13
-    jc load_fail                ; Carry flag set = disk read error
+    jc load_fail
 
-    jmp 0x0800:0x0000           ; Far jump sets CS=0x0800, IP=0x0000
+    ; Read next 18 sectors from Track 0, Head 1, Sector 1 -> 0x0800:0x2200 (17*512)
+    mov ah, 0x02
+    mov al, 18
+    mov ch, 0
+    mov cl, 1
+    mov dh, 1
+    mov dl, [boot_drv]
+    mov bx, 0x0800
+    mov es, bx
+    mov bx, 0x2200
+    int 0x13
+    jc load_fail
 
-; Prints disk error, waits for a key, and halts
+boot_kernel:
+    jmp 0x0800:0x0000           ; Jump to Stage 2 kernel at offset 0x0000
+
 load_fail:
     mov si, s_err
     call print_string
     mov ah, 0
     int 0x16
-
 hang:
-    hlt                         ; Sleep CPU until next interrupt
+    hlt
     jmp hang
 
-; Prints NUL-terminated string at SI
 print_string:
-    mov ah, 0x0E                ; BIOS teletype output
+    mov ah, 0x0E
     mov bh, 0
-
 ps_next:
     mov al, [si]
     cmp al, 0
@@ -55,13 +103,22 @@ ps_next:
     int 0x10
     inc si
     jmp ps_next
-
 ps_end:
     ret
+
+; Disk Address Packet for BIOS LBA read (reads 35 sectors from LBA 1 to 0x0800:0x0000)
+align 4
+dap:
+    db 0x10                     ; Packet size (16 bytes)
+    db 0                        ; Reserved
+    dw 35                       ; Sectors to read (17,920 bytes)
+    dw 0x0000                   ; Destination offset (0x0000!)
+    dw 0x0800                   ; Destination segment
+    dq 1                        ; Starting LBA sector (sector 0 = bootloader)
 
 boot_drv    db 0
 s_load      db 'Loading elymOS...', 13, 10, 0
 s_err       db 'Disk read error!', 13, 10, 0
 
-times 510 - ($ - $$) db 0       ; Fill remaining bytes up to 510 ($ = here, $$ = start)
-dw 0xAA55                       ; Required BIOS/Rufus boot signature at bytes 510-511
+times 510 - ($ - $$) db 0
+dw 0xAA55

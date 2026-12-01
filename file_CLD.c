@@ -1,77 +1,96 @@
-/* file_CLD.c - File Management (Create, List, Delete) */
+/* file_CLD.c - File Management (Create, List, Delete) & elymOS\FILE> Shell */
 
 #include "os_io.h"
 
 #define MAXF 8
 
-int f_used[MAXF] = {0};         /* 1 = slot taken, 0 = empty */
-unsigned int f_size[MAXF] = {0};
-char f_name[MAXF][16];          /* max 8 chars + null terminator */
-char temp_name[9];
+static int f_used[MAXF] = {0};
+static unsigned int f_size[MAXF] = {0};
+static char f_name[MAXF][16];
 
-const char msg_title[]   = "-- File Management --\r\n";
-const char msg_m1[]      = "[1] Create file\r\n";
-const char msg_m2[]      = "[2] List files\r\n";
-const char msg_m3[]      = "[3] Delete file\r\n";
-const char msg_m0[]      = "[0] Back\r\n";
-const char msg_choice[]  = "Choice: ";
-const char msg_bad[]     = "Invalid choice. Try again.\r\n";
-const char msg_fname[]   = "File name (max 8 characters): ";
-const char msg_fsize[]   = "File size in KB (1-9999): ";
-const char msg_created[] = "File created.\r\n";
-const char msg_exists[]  = "A file with that name already exists.\r\n";
-const char msg_full[]    = "File list is full (max 8).\r\n";
-const char msg_header[]  = "NAME      SIZE (KB)\r\n";
-const char msg_none[]    = "No files yet.\r\n";
-const char msg_deleted[] = "File deleted.\r\n";
-const char msg_nofile[]  = "File not found.\r\n";
+static const char msg_created[] = "File created.\r\n";
+static const char msg_exists[]  = "Error: File already exists.\r\n";
+static const char msg_full[]    = "Error: File list is full (max 8).\r\n";
+static const char msg_badname[] = "Error: File name must be 1-8 characters.\r\n";
+static const char msg_badsize[] = "Error: File size must be 1-9999 KB.\r\n";
+static const char msg_header[]  = "NAME      SIZE (KB)\r\n";
+static const char msg_none[]    = "No files yet.\r\n";
+static const char msg_deleted[] = "File deleted.\r\n";
+static const char msg_nofile[]  = "Error: File not found.\r\n";
 
-/* Ask the user for a file name (keeps asking if blank) */
-void ask_file_name(void) {
-    while (1) {
-        c_print_str(msg_fname);
-        c_read_str(temp_name, 8);
-        if (temp_name[0] != '\0') {
-            break;
-        }
-    }
+static char file_buf[65];
+static char *file_argv[4];
+
+static int str_len(const char *s) {
+    int n = 0;
+    while (s[n] != '\0') n++;
+    return n;
 }
 
-/* Search for temp_name in the file table; returns index or -1 */
-int find_file(void) {
+static int file_str_eq(const char *a, const char *b) {
+    while (*a && *b) {
+        if (*a != *b) return 0;
+        a++; b++;
+    }
+    return (*a == '\0' && *b == '\0');
+}
+
+static int file_parse_uint(const char *s, uint16_t *out) {
+    uint16_t val = 0;
+    uint16_t d;
+    if (!s || *s == '\0') return 0;
+    while (*s) {
+        if (*s < '0' || *s > '9') return 0;
+        d = (uint16_t)(*s - '0');
+        if (val > 6553 || (val == 6553 && d > 5)) return 0;
+        val = (uint16_t)(val * 10 + d);
+        s++;
+    }
+    *out = val;
+    return 1;
+}
+
+static int file_tokenize(char *line) {
+    int n = 0;
+    while (*line && n < 4) {
+        while (*line == ' ' || *line == '\t') *line++ = '\0';
+        if (*line == '\0') break;
+        file_argv[n++] = line;
+        while (*line && *line != ' ' && *line != '\t') line++;
+    }
+    return n;
+}
+
+static int find_file_by_name(const char *name) {
     int i, j;
-
     for (i = 0; i < MAXF; i++) {
-        if (f_used[i] == 0) {
-            continue;
-        }
-
+        if (f_used[i] == 0) continue;
         j = 0;
-        while (temp_name[j] == f_name[i][j]) {
-            if (temp_name[j] == '\0') {
-                return i;       /* matched all characters */
-            }
+        while (name[j] == f_name[i][j]) {
+            if (name[j] == '\0') return i;
             j++;
         }
     }
     return -1;
 }
 
-/* Create a new file entry */
-void file_create(void) {
-    int i, slot = -1;
-    unsigned int size;
+void __cdecl file_create_cmd(const char *name, uint16_t size) {
+    int i, len, slot = -1;
 
-    ask_file_name();
-
-    /* Check if the file name already exists */
-    if (find_file() != -1) {
+    len = str_len(name);
+    if (len < 1 || len > 8) {
+        c_print_str(msg_badname);
+        return;
+    }
+    if (size < 1 || size > 9999) {
+        c_print_str(msg_badsize);
+        return;
+    }
+    if (find_file_by_name(name) != -1) {
         c_print_str(msg_exists);
-        c_wait_key();
         return;
     }
 
-    /* Look for an empty slot */
     for (i = 0; i < MAXF; i++) {
         if (f_used[i] == 0) {
             slot = i;
@@ -80,53 +99,34 @@ void file_create(void) {
     }
     if (slot == -1) {
         c_print_str(msg_full);
-        c_wait_key();
         return;
     }
 
-    /* Get a valid file size (at least 1 KB) */
-    do {
-        c_print_str(msg_fsize);
-        size = c_read_num();
-    } while (size < 1);
-
-    /* Save file info into the table */
     f_used[slot] = 1;
     f_size[slot] = size;
-
-    for (i = 0; temp_name[i] != '\0'; i++) {
-        f_name[slot][i] = temp_name[i];
+    for (i = 0; i <= len; i++) {
+        f_name[slot][i] = name[i];
     }
-    f_name[slot][i] = '\0';
-
     c_print_str(msg_created);
-    c_wait_key();
 }
 
-/* Display all saved files and their sizes */
-void file_list(void) {
+void __cdecl file_list_cmd(void) {
     int i, j, len;
     int count = 0;
 
     c_print_str(msg_header);
-
     for (i = 0; i < MAXF; i++) {
-        if (f_used[i] == 0) {
-            continue;
-        }
-
+        if (f_used[i] == 0) continue;
         count++;
+
         len = 0;
         while (f_name[i][len] != '\0') {
             c_print_char(f_name[i][len]);
             len++;
         }
-
-        /* Add spaces so the size column lines up */
         for (j = len; j < 10; j++) {
             c_print_char(' ');
         }
-
         c_print_num(f_size[i]);
         c_print_nl();
     }
@@ -134,16 +134,10 @@ void file_list(void) {
     if (count == 0) {
         c_print_str(msg_none);
     }
-    c_wait_key();
 }
 
-/* Delete a file by name */
-void file_delete(void) {
-    int slot;
-
-    ask_file_name();
-    slot = find_file();
-
+void __cdecl file_delete_cmd(const char *name) {
+    int slot = find_file_by_name(name);
     if (slot == -1) {
         c_print_str(msg_nofile);
     } else {
@@ -151,38 +145,47 @@ void file_delete(void) {
         f_size[slot] = 0;
         c_print_str(msg_deleted);
     }
-    c_wait_key();
 }
 
-/* File Management submenu (called from kernel.asm) */
-void __cdecl file_menu(void) {
-    char choice;
+void __cdecl file_shell(void) {
+    int n;
+    static uint16_t sz;
+
+    c_print_str("File Management - type 'help' for commands, 'exit' to return.\r\n");
 
     while (1) {
-        c_clear_screen();
-        c_print_str(msg_title);
-        c_print_str(msg_m1);
-        c_print_str(msg_m2);
-        c_print_str(msg_m3);
-        c_print_str(msg_m0);
-        c_print_str(msg_choice);
+        c_print_str("elymOS\\FILE> ");
+        c_read_str(file_buf, 64);
+        n = file_tokenize(file_buf);
+        if (n == 0) continue;
 
-        choice = (char)c_read_key();
-        c_print_char(choice);
-        c_print_nl();
-
-        if (choice == '1') {
-            file_create();
-        } else if (choice == '2') {
-            c_clear_screen();
-            file_list();
-        } else if (choice == '3') {
-            file_delete();
-        } else if (choice == '0') {
+        if (file_str_eq(file_argv[0], "exit")) {
             return;
+        } else if (file_str_eq(file_argv[0], "cls")) {
+            c_clear_screen();
+        } else if (file_str_eq(file_argv[0], "help")) {
+            c_print_str("FILE Commands:\r\n");
+            c_print_str("  touch <name> <kb>   Create file (max 8 chars, 1-9999 KB)\r\n");
+            c_print_str("  ls                  List stored files\r\n");
+            c_print_str("  rm <name>           Delete file\r\n");
+            c_print_str("  cls                 Clear screen\r\n");
+            c_print_str("  exit                Return to elymOS>\r\n");
+        } else if (file_str_eq(file_argv[0], "touch")) {
+            if (n < 3 || !file_parse_uint(file_argv[2], &sz)) {
+                c_print_str("Usage: touch <name> <kb>\r\n");
+            } else {
+                file_create_cmd(file_argv[1], sz);
+            }
+        } else if (file_str_eq(file_argv[0], "ls")) {
+            file_list_cmd();
+        } else if (file_str_eq(file_argv[0], "rm")) {
+            if (n < 2) {
+                c_print_str("Usage: rm <name>\r\n");
+            } else {
+                file_delete_cmd(file_argv[1]);
+            }
         } else {
-            c_print_str(msg_bad);
-            c_wait_key();
+            c_print_str("Unknown FILE command. Type 'help'.\r\n");
         }
     }
 }
